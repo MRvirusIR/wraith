@@ -292,7 +292,13 @@ def serve() -> int:
             message = json.loads(line)
         except json.JSONDecodeError:
             continue
-        response = handle(message)
+        if isinstance(message, list):
+            replies = [reply for reply in (handle(item) for item in message if isinstance(item, dict)) if reply]
+            response = replies or None
+        elif isinstance(message, dict):
+            response = handle(message)
+        else:
+            continue
         if response is None:
             continue
         sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")

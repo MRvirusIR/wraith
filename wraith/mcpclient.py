@@ -12,8 +12,11 @@ from typing import Any, Dict, List, Optional
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from wraith import __version__
+
 PROTOCOL_VERSION = "2025-06-18"
-CLIENT_INFO = {"name": "wraith", "version": "0.1.0"}
+CLIENT_INFO = {"name": "wraith", "version": __version__}
+MAX_TOOL_PAGES = 50
 
 
 class MCPError(RuntimeError):
@@ -178,13 +181,25 @@ class MCPClient:
     def list_tools(self) -> List[Dict[str, Any]]:
         tools: List[Dict[str, Any]] = []
         cursor = None
-        for _ in range(20):
+        for _ in range(MAX_TOOL_PAGES):
             params = {"cursor": cursor} if cursor else {}
             result = self._rpc("tools/list", params)
-            tools.extend([t for t in result.get("tools", []) if isinstance(t, dict)])
+            batch = result.get("tools", [])
+            if batch is None:
+                batch = []
+            if not isinstance(batch, list):
+                raise MCPError(
+                    f"malformed tools/list from {self.url}: "
+                    f"'tools' is {type(batch).__name__}, expected a list"
+                )
+            tools.extend(item for item in batch if isinstance(item, dict))
             cursor = result.get("nextCursor")
-            if not cursor:
+            if not isinstance(cursor, str) or not cursor:
                 break
+        else:
+            raise MCPError(
+                f"tools/list from {self.url} did not stop paginating after {MAX_TOOL_PAGES} pages"
+            )
         return tools
 
     def call_tool(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:

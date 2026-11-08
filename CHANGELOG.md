@@ -24,7 +24,16 @@ nothing here changes a detection rule or the report format.
 - `wraith demo` gained `--fail-on`, matching `probe`, `analyze` and `corpus`.
 - Output is written with `errors="replace"`, so an unencodable character degrades to `?`
   instead of raising `UnicodeEncodeError` on a legacy terminal.
-- 23 new regression tests, 83 total, one per fixed failure mode.
+- A `tools/list` reply whose `tools` field is not a list (`5`, `"tools"`, `{...}`) is now
+  rejected as `malformed tools/list` instead of raising `TypeError`.
+- A server that never stops paginating now fails with a clear error after 50 pages
+  instead of silently analysing a truncated tool list.
+- Findings sort crashed when a tool name was not a string, which made `analyze` dump a
+  `TypeError` on a crafted `tools/list` file.
+- `wraith serve` crashed on a JSON-RPC batch request; batches are now answered with a
+  batch reply.
+- The client handshake advertised a hardcoded `0.1.0`; it now tracks the package version.
+- 30 new regression tests, 90 total, one per fixed failure mode.
 
 ## 0.1.0 — 2026-11-06
 

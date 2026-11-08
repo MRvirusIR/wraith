@@ -48,7 +48,8 @@ class Finding:
         return CVSS_VECTORS[self.severity]
 
     def sort_key(self) -> tuple:
-        return (RANK[self.severity], self.rule, self.tool or "")
+        # tool names come straight from the target, so they can be any JSON type.
+        return (RANK.get(self.severity, len(RANK)), str(self.rule), str(self.tool or ""))
 
     def to_dict(self) -> Dict[str, Any]:
         data = asdict(self)

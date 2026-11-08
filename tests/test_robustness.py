@@ -10,7 +10,49 @@ import sys
 import tempfile
 import unittest
 
-from wraith.mcpclient import MCPClient, MCPError
+import json as _json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from wraith import __version__
+from wraith.findings import Finding
+from wraith.mcpclient import CLIENT_INFO, MCPClient, MCPError
+
+
+def serve_stub(tools_result, always_cursor=False):
+    """Run a throwaway MCP server that answers tools/list with tools_result."""
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            request = _json.loads(self.rfile.read(length) or b"{}")
+            if request.get("method") == "tools/list":
+                result = tools_result
+                if always_cursor:
+                    result = {"tools": [{"name": "t", "description": "d"}], "nextCursor": "more"}
+                payload = {"jsonrpc": "2.0", "id": request.get("id"), "result": result}
+            else:
+                payload = {"jsonrpc": "2.0", "id": request.get("id"), "result": {
+                    "protocolVersion": "2025-06-18",
+                    "serverInfo": {"name": "stub", "version": "1"},
+                    "capabilities": {},
+                }}
+            body = _json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    httpd.daemon_threads = True
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd, f"http://127.0.0.1:{httpd.server_address[1]}/mcp"
 
 
 def cli(args, cwd=None, stdin=None):
@@ -184,6 +226,80 @@ class OutputRobustnessTests(unittest.TestCase):
         proc = cli(["analyze", "-"], stdin=json.dumps({"tools": {"name": "x"}}))
         self.assertEqual(proc.returncode, 2)
         self.assertNotIn("Traceback", proc.stderr + proc.stdout)
+
+
+class ToolsListShapeTests(unittest.TestCase):
+    def test_tools_not_a_list_is_rejected(self):
+        for bad in (5, "tools", {"name": "x"}, True):
+            httpd, url = serve_stub({"tools": bad})
+            try:
+                client = MCPClient(url, timeout=5)
+                client.initialize()
+                with self.assertRaises(MCPError) as ctx:
+                    client.list_tools()
+                self.assertIn("malformed tools/list", str(ctx.exception))
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
+    def test_null_tools_is_treated_as_empty(self):
+        httpd, url = serve_stub({"tools": None})
+        try:
+            client = MCPClient(url, timeout=5)
+            client.initialize()
+            self.assertEqual(client.list_tools(), [])
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_endless_pagination_is_stopped(self):
+        httpd, url = serve_stub(None, always_cursor=True)
+        try:
+            client = MCPClient(url, timeout=5)
+            client.initialize()
+            with self.assertRaises(MCPError) as ctx:
+                client.list_tools()
+            self.assertIn("did not stop paginating", str(ctx.exception))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_client_info_version_tracks_package(self):
+        self.assertEqual(CLIENT_INFO["version"], __version__)
+
+
+class FindingOrderTests(unittest.TestCase):
+    def test_sort_key_survives_non_string_fields(self):
+        findings = [
+            Finding(rule="a", severity="high", title="t", target="x", detail="d", tool=["list"]),
+            Finding(rule="a", severity="high", title="t", target="x", detail="d", tool="str"),
+            Finding(rule="a", severity="high", title="t", target="x", detail="d", tool=None),
+            Finding(rule="a", severity="high", title="t", target="x", detail="d", tool={"k": 1}),
+        ]
+        ordered = sorted(findings, key=lambda f: f.sort_key())
+        self.assertEqual(len(ordered), 4)
+
+
+class ServeProtocolTests(unittest.TestCase):
+    def test_batch_request_gets_batch_reply(self):
+        batch = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        ]
+        proc = cli(["serve"], stdin=json.dumps(batch) + "\n")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        replies = json.loads(proc.stdout.strip())
+        self.assertIsInstance(replies, list)
+        self.assertEqual([item["id"] for item in replies], [1, 2])
+
+    def test_garbage_lines_are_skipped(self):
+        stdin = "not json\n\n42\n" + json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n"
+        proc = cli(["serve"], stdin=stdin)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr + proc.stdout)
+        replies = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(replies[0]["id"], 1)
 
 
 if __name__ == "__main__":
